@@ -123,10 +123,15 @@ Regenerates the **sharded** static catalog under `web/data/` from `graph.sqlite`
   dir children carry their own shard `id`, fetched lazily on expand.
 - `names.json` — flat search index of **playable** media paths `[path, ...]`
   (audio/hls/video); lazy-loaded on first search.
-- `subs.json` — subtitle search index; lazy-loaded on first search.
-- `lyrics.json` — `{media: [[seconds, line], ...]}` timed cues (from `subs.cues`);
-  lazy-loaded on first play. Drives the draggable subtitle overlay (only shows
-  when the current track has cues; default on, hide → reopen button bottom-right).
+- `subs.json` — subtitle text search index (~9 MB gzipped). **Opt-in**: loaded
+  only when the user clicks "Also search inside subtitle text" in search results
+  (`index.json` carries `subs_bytes` for the size shown on that button).
+- `lyrics/<bucket>.json` — `{media: [[seconds, line], ...]}` timed cues (from
+  `subs.cues`), bucketed by `FNV-1a(utf8 path) % lyric_buckets` (1024, recorded in
+  `index.json`; `lyr_bucket()` in `export.py` and `getCues()` in `index.html` must
+  stay in sync). Playing a track fetches its one bucket (~10 KB gzipped). Drives
+  the draggable subtitle overlay (only shows when the current track has cues;
+  default on, hide → reopen button bottom-right).
 - Dir entries also carry `n`/`sz` = recursive descendant file count / total bytes
   (shown per folder on the site).
 

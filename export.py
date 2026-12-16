@@ -19,8 +19,10 @@ so the origin Referer hotlink-check passes.
 
 Run after a crawl:  python crawler/crawl.py && python export.py
 """
+import gzip
 import json
 import os
+import shutil
 import sqlite3
 import time
 
@@ -28,6 +30,16 @@ from common import DB_PATH, FILE_ORIGIN
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "data")
 TREE = os.path.join(OUT, "tree")
+LYR = os.path.join(OUT, "lyrics")
+LYR_BUCKETS = 1024
+
+
+def lyr_bucket(path):
+    """FNV-1a over UTF-8 bytes; index.html computes the same to find a track."""
+    h = 0x811C9DC5
+    for b in path.encode("utf-8"):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h % LYR_BUCKETS
 
 # kinds/exts that the player can open in-app (searchable index)
 VIDEO_EXT = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
@@ -130,25 +142,41 @@ def main():
             except (ValueError, TypeError):
                 pass
 
+    # subtitle search is opt-in on the site (big download) -> tell it the size
+    subs_json = json.dumps(subs, ensure_ascii=False,
+                           separators=(",", ":")).encode("utf-8")
+    index["subs_bytes"] = len(gzip.compress(subs_json, 6))
+    index["lyric_buckets"] = LYR_BUCKETS
+
     with open(os.path.join(OUT, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
     with open(os.path.join(OUT, "names.json"), "w", encoding="utf-8") as f:
         json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
-    with open(os.path.join(OUT, "subs.json"), "w", encoding="utf-8") as f:
-        json.dump(subs, f, ensure_ascii=False, separators=(",", ":"))
-    with open(os.path.join(OUT, "lyrics.json"), "w", encoding="utf-8") as f:
-        json.dump(lyrics, f, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(OUT, "subs.json"), "wb") as f:
+        f.write(subs_json)
 
-    # drop the old monolith so stale data can't be served
-    old = os.path.join(OUT, "catalog.json")
-    if os.path.exists(old):
-        os.remove(old)
+    # timed cues, bucketed by path hash: playing a track fetches one small
+    # bucket instead of every track's lyrics (was a single ~27 MB file)
+    shutil.rmtree(LYR, ignore_errors=True)
+    os.makedirs(LYR)
+    buckets = {}
+    for media, cues in lyrics.items():
+        buckets.setdefault(lyr_bucket(media), {})[media] = cues
+    for b, m in buckets.items():
+        with open(os.path.join(LYR, f"{b}.json"), "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False, separators=(",", ":"))
+
+    # drop the old monoliths so stale data can't be served
+    for name in ("catalog.json", "lyrics.json"):
+        old = os.path.join(OUT, name)
+        if os.path.exists(old):
+            os.remove(old)
 
     print(f"index.json: {n_files} files, {len(idmap)} dir shards, "
           f"{len(mounts)} mounts")
     print(f"names.json: {len(names)} playable")
     print(f"subs.json: {len(subs)} subtitle docs")
-    print(f"lyrics.json: {len(lyrics)} media with timed cues")
+    print(f"lyrics/: {len(lyrics)} media with timed cues in {len(buckets)} buckets")
     c.close()
 
 

@@ -311,13 +311,14 @@ async function getShard(id){
   SHARD.set(id,rows); return rows;
 }
 
-// search index (names + subs) is heavy and only needed once the user searches,
-// so it loads lazily on the first keystroke — first paint stays instant.
-let namesP=null;
-function ensureNames(){ return namesP||(namesP=Promise.all([
-    fetch('data/names.json').then(r=>r.json()).catch(()=>[]),
-    fetch('data/subs.json').then(r=>r.json()).catch(()=>[])
-  ]).then(([names,subs])=>{ NAMES=names; SUBS=subs; })); }
+// search index is only needed once the user searches, so it loads lazily on the
+// first keystroke. Names (~1 MB) load automatically; subtitle text (several MB)
+// only when the user asks for it from the results list.
+let namesP=null, subsP=null;
+function ensureNames(){ return namesP||(namesP=
+    fetch('data/names.json').then(r=>r.json()).catch(()=>[]).then(n=>{NAMES=n;})); }
+function ensureSubs(){ return subsP||(subsP=
+    fetch('data/subs.json').then(r=>r.json()).catch(()=>[]).then(s=>{SUBS=s;})); }
 
 fetch('data/index.json').then(r=>r.json()).then(async idx=>{
   IDX=idx;
@@ -414,7 +415,7 @@ function run(){
   filtered=true; tree.innerHTML='<div class="empty">Searching…</div>';
   ensureNames().then(()=>{ if($('#q').value.trim().toLowerCase()===q) renderFiltered(q,mode()); });
 }
-function mode(){return 'both';}   // search name + subtitle
+function mode(){return SUBS.length?'both':'name';}   // subtitle text once loaded
 function base(p){return p.slice(p.lastIndexOf('/')+1);}
 
 function renderFiltered(q,m){
@@ -430,7 +431,16 @@ function renderFiltered(q,m){
                     snippet:snip(s.text,i,q.length)}); seen.add(s.media);
       if(matches.length>=1500)break; }
   tree.innerHTML='';
-  if(!matches.length){tree.innerHTML='<div class="empty">No results.</div>';return;}
+  if(!subsP){                                     // offer the opt-in subtitle search
+    const d=document.createElement('div');d.className='node more';
+    const mb=IDX.subs_bytes?' ('+(IDX.subs_bytes/1048576).toFixed(1)+' MB download)':'';
+    d.innerHTML=`<span class="ic">${I('subs')}</span><span class="nm">Also search inside subtitle text${mb}</span>`;
+    d.onclick=()=>{ d.querySelector('.nm').textContent='Loading subtitle text…';
+      ensureSubs().then(()=>{ if(filtered) renderFiltered($('#q').value.trim().toLowerCase(),mode()); }); };
+    tree.appendChild(d);
+  }
+  if(!matches.length){const e=document.createElement('div');e.className='empty';
+    e.textContent='No results.';tree.appendChild(e);return;}
   const byDir=new Map();
   for(const mt of matches){ const p=mt.f.path.replace(/\/[^/]*$/,'')||'/';
     if(!byDir.has(p))byDir.set(p,[]); byDir.get(p).push(mt); }
@@ -653,15 +663,24 @@ function applyHash(){
 }
 
 // =================== subtitles / lyrics overlay ===================
-let LYRICS=null, lyricsP=null, CURCUES=null, capActive=-1, capMoved=false;
+let CURCUES=null, capActive=-1, capMoved=false;
 const CAPLS='asmr_cap';
-function ensureLyrics(){ return lyricsP||(lyricsP=
-  fetch('data/lyrics.json').then(r=>r.json()).catch(()=>({})).then(m=>{LYRICS=m;})); }
+// cues live in data/lyrics/<bucket>.json, bucket = FNV-1a(path) % lyric_buckets
+// (same hash as export.py), so a track costs one small fetch, not the whole set
+const LYR=new Map();
+function getCues(path){
+  if(!IDX.lyric_buckets) return Promise.resolve(null);
+  let h=0x811c9dc5; for(const b of new TextEncoder().encode(path)){ h^=b; h=Math.imul(h,0x01000193); }
+  const k=(h>>>0)%IDX.lyric_buckets;
+  if(!LYR.has(k)) LYR.set(k,fetch('data/lyrics/'+k+'.json').then(r=>r.json()).catch(()=>({})));
+  return LYR.get(k).then(m=>m[path]||null);
+}
 function capState(){ try{return JSON.parse(localStorage.getItem(CAPLS)||'{}');}catch(e){return {};} }
 function saveCap(o){ localStorage.setItem(CAPLS,JSON.stringify(Object.assign(capState(),o))); }
 function setCues(path){
-  ensureLyrics().then(()=>{
-    CURCUES=(LYRICS&&LYRICS[path])||null; capActive=-1;
+  getCues(path).then(cues=>{
+    if(CUR<0||QUEUE[CUR].path!==path)return;      // track changed while loading
+    CURCUES=cues; capActive=-1;
     const body=$('#capBody'); body.innerHTML='';
     if(CURCUES) CURCUES.forEach((c,i)=>{ const d=document.createElement('div');
       d.className='cap-line'; d.dataset.i=i; d.textContent=c[1];
