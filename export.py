@@ -52,6 +52,7 @@ def _ext(name):
 
 
 def main():
+    shutil.rmtree(TREE, ignore_errors=True)    # drop shards of vanished dirs
     os.makedirs(TREE, exist_ok=True)
     c = sqlite3.connect(DB_PATH)
     c.row_factory = sqlite3.Row
@@ -60,6 +61,12 @@ def main():
 
     children = {}                              # parent path -> [entry, ...]
 
+    # files the file origin no longer serves (crawler/check_dead.py) are left out
+    dead = set()
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='checks'").fetchone():
+        dead = {p for (p,) in c.execute(
+            "SELECT path FROM checks WHERE status IN (404,410,416)")}
+
     for r in c.execute("SELECT path,name,parent FROM nodes WHERE is_dir=1"):
         children.setdefault(r["parent"] or "/", []).append(
             {"path": r["path"], "name": r["name"], "is_dir": 1})
@@ -67,7 +74,10 @@ def main():
     names = []                                 # playable media paths (search idx)
     for r in c.execute(
             "SELECT path,name,parent,size,kind FROM nodes WHERE is_dir=0"):
-        children.setdefault(r["parent"] or "/", []).append(
+        sib = children.setdefault(r["parent"] or "/", [])  # keeps shard ids stable
+        if r["path"] in dead:
+            continue
+        sib.append(
             {"path": r["path"], "name": r["name"], "is_dir": 0,
              "kind": r["kind"], "size": r["size"]})
         if r["kind"] in PLAYABLE_KINDS or _ext(r["name"]) in VIDEO_EXT:
@@ -174,7 +184,7 @@ def main():
 
     print(f"index.json: {n_files} files, {len(idmap)} dir shards, "
           f"{len(mounts)} mounts")
-    print(f"names.json: {len(names)} playable")
+    print(f"names.json: {len(names)} playable ({len(dead)} dead files left out)")
     print(f"subs.json: {len(subs)} subtitle docs")
     print(f"lyrics/: {len(lyrics)} media with timed cues in {len(buckets)} buckets")
     c.close()

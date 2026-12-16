@@ -18,7 +18,7 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,4 +30,11 @@ jobs:
       # when it runs the instant the upload finishes; give the artifact API a moment
       - run: sleep 30
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      # ...and if it still could not find the artifact, wait longer and try once more
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 90
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5

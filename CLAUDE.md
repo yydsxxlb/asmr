@@ -111,7 +111,24 @@ python crawler/backfill_cues.py         # fill missing cues
 python crawler/backfill_cues.py --all   # re-parse every sub row
 ```
 
-After a crawl, always re-run `export.py` to rebuild the site data.
+After a crawl, run `check_dead.py`, then `export.py` to rebuild the site data.
+
+## Hide dead files (`crawler/check_dead.py`)
+
+The backend keeps listing some files its file origin no longer serves (404/416).
+`check_dead.py` sends a 16-byte Range GET for every playable file and stores the
+status in table `checks`; `export.py` leaves out paths with 404/410/416.
+Timeouts/429/5xx never hide a file. Paths checked within `--days` (default 7) are
+skipped, so after a crawl only new/stale paths are probed. Full scan of ~72k
+files with 8 workers ≈ 40-60 min.
+
+```bash
+PYTHONUTF8=1 python -u crawler/check_dead.py > dead.log 2>&1
+```
+
+The site also repairs saved playlists: when a queued track fails and its path is
+no longer in `names.json`, it is repointed to the one catalog file with the same
+file name (if exactly one exists).
 
 ## Refresh the site data (`export.py`)
 
@@ -152,13 +169,20 @@ Git repo initialized; public remote **github.com/yydsxxlb/asmr**, served at
 **yydsxxlb.github.io/asmr/** via GitHub Actions (`.github/workflows/pages.yml`
 uploads `web/`). Push to `main` → auto-deploy.
 
+Remote is `yyds` (SSH). Pushing uses a repo-scoped GitHub **deploy key** wired in
+through this clone's local `core.sshCommand`; the private key lives inside `.git/`
+and must never be copied into the work tree or committed (the repo is public).
+
+`deploy-pages` sometimes fails with `No artifacts named "github-pages"` right
+after the upload; the workflow waits 30 s, and retries once after 90 s.
+
 Heavy/dirty files stay untracked (`.gitignore`): `graph.sqlite`, `web/media/`,
 `downloads/`, `sync_full.log`, `httpd.log`, `_dl_list.json`, `__pycache__/`.
 The `web/data/` shards **are** committed (that's the site).
 
 ```bash
 python export.py
-git add -A && git commit -m "refresh catalog" && git push   # triggers deploy
+git add -A && git commit -m "refresh catalog" && git push yyds main   # triggers deploy
 ```
 
 ## Next iteration

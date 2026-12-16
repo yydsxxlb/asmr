@@ -522,8 +522,21 @@ function advance(){
   if(nx>=0) load(nx);
 }
 
-A.addEventListener('error',()=>{
+// a saved queue entry may point at a file that moved upstream since it was added:
+// if its path is gone from the catalog and exactly one file with the same name
+// exists, repoint the entry there (saved) and retry once
+async function relocate(q){
+  await ensureNames();
+  if(NAMES.includes(q.path)) return false;        // still listed: some other error
+  const nm=base(q.path), hits=NAMES.filter(p=>base(p)===nm);
+  if(hits.length!==1) return false;
+  q.path=hits[0]; save(); return true;
+}
+A.addEventListener('error',async()=>{
   const q=QUEUE[CUR]; if(!q)return;
+  if(!q.moved){ q.moved=true;
+    if(await relocate(q)&&QUEUE[CUR]===q){ load(CUR); return; } }
+  if(QUEUE[CUR]!==q)return;                       // user moved on meanwhile
   q.fail=true; renderQueue();
   $('#err').textContent='⚠ failed to load — skipping';
   $('#spin').style.display='none';
