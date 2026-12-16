@@ -27,6 +27,9 @@ self.addEventListener('fetch', e => {
       if (res && res.ok) cache.put(req, res.clone());
       return res;
     }).catch(() => cached);
-    return cached || network;                            // fast, refresh in bg
+    // the page itself is network-first so a deploy shows on the very next load
+    // (cache only when offline); data shards stay fast + refresh in bg
+    if (req.mode === 'navigate') return (await network) || cached;
+    return cached || network;
   })());
 });

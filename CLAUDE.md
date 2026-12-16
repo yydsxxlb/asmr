@@ -39,7 +39,8 @@ Get-CimInstance Win32_Process -Filter "Name='python3.13.exe'" |
 
 ### Known failures (expected)
 
-- `asmr2` mount → origin returns **403** (blocked). ~1,646 files stay `failed`.
+- `asmr2` `.wav`/`.flac` (~20 files) → backend lists them but origin returns **404**.
+  (`asmr2` `.mp3` plays fine as of 2026-12-16; the old blanket 403 is gone.)
 - `__MACOSX*` / resource-fork junk entries → ffmpeg "Invalid data". Not real audio.
 
 ## Web server (`serve.py`) — MUST use this, not `http.server`
@@ -55,25 +56,49 @@ python serve.py --port 8901 > httpd.log 2>&1 &      # http://127.0.0.1:8901
 ## Crawl the catalog (`crawler/crawl.py`)
 
 BFS-lists the AList tree into `nodes` in `graph.sqlite` and indexes names +
-sidecar subtitles into FTS5. Resumable + incremental (skips dirs whose
-`modified` is unchanged since the last crawl, tracked in `crawl_state`).
+sidecar subtitles into FTS5. Resumable: every dir listed OK is recorded in
+`crawl_state` and **skipped on later runs, whether or not it changed upstream**
+(the `modified` column is never compared). So a plain run only lists dirs it has
+never seen — on an already-crawled DB it lists nothing and exits.
 
 ```bash
 cd <repo>
-python crawler/crawl.py                 # crawl all mounts (incremental)
-python crawler/crawl.py --force         # re-list everything (ignore crawl_state)
+python crawler/crawl.py                 # list only never-seen dirs (resume)
+python crawler/crawl.py --force         # re-list everything; NOT resumable if killed
 python crawler/crawl.py --mount asmr    # single mount
 python crawler/crawl.py --max-dirs 40   # bounded demo crawl (fast)
-python crawler/crawl.py --workers 8     # parallel requests (default 8)
+python crawler/crawl.py --workers 3     # parallel requests (default 8 gets 429s)
 ```
+
+### Refresh an existing catalog (what actually works)
+
+The catalog goes stale: upstream moves/deletes folders and old paths 404.
+Refresh = full re-list, done resumably by clearing the checkpoint table:
+
+```bash
+python -c "import sqlite3;c=sqlite3.connect('graph.sqlite');c.execute('DELETE FROM crawl_state');c.commit()"
+PYTHONUTF8=1 python -u crawler/crawl.py --workers 3 > crawl.log 2>&1
+```
+
+- `PYTHONUTF8=1` is required on Windows when output is redirected (CJK paths
+  crash `print` under cp1252).
+- The backend rate-limits: 8 workers → ~19% `429`, 3 workers → ~6%. A full pass
+  is ~15k dirs, roughly 45-60 min.
+- `FAIL` dirs are not recorded in `crawl_state`, but a plain re-run will not reach
+  them (their parents are already marked done). Retry them explicitly via
+  `crawl.crawl(MOUNTS, workers=2, seeds=[failed paths from the log])` and repeat
+  until the pass reports `failed=0` (took 3 retry passes on 2026-12-16).
+- Listings use `per_page=0` (everything). The old default of 200 silently
+  truncated big dirs — 314 of them before 2026-12-16.
 
 - **Prunes deletions**: when a dir is listed, DB children absent from the fresh
   listing (and their whole subtree) are removed from `nodes`/`files_fts`/`subs`/
   `subs_fts`/`crawl_state`. Only on a **non-empty** listing (a flaky empty 200
   must not wipe a folder). Final line reports `pruned=N`.
-- Deletions self-detect: a removed file bumps its parent's `modified` → the dir
-  re-lists → stale child pruned. Ghosts that predate this feature need one
-  `--force` sweep to clear.
+- Deletions are only detected when the parent dir is re-listed, i.e. during a
+  refresh as above — never on a plain run.
+- A re-list does not duplicate rows: `subs`/`subs_fts` are replaced per sub file
+  and `files_fts` is rebuilt from `nodes` at the end of every crawl.
 - Empty mounts `asmr3`/`asmr5` → backend 500 (`SharePoint Online` tenant has no
   SPO license). Nothing to crawl until the AList admin fixes the tenant.
 

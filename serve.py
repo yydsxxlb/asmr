@@ -67,10 +67,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8901)
     ap.add_argument("--dir", default="web")
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="0.0.0.0 = reachable from other devices on the LAN")
     a = ap.parse_args()
     os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), a.dir))
-    httpd = ThreadingHTTPServer(("127.0.0.1", a.port), RangeHandler)
-    print(f"serving {a.dir} on http://127.0.0.1:{a.port} (Range enabled)")
+    httpd = ThreadingHTTPServer((a.host, a.port), RangeHandler)
+    print(f"serving {a.dir} on http://{a.host}:{a.port} (Range enabled)")
     httpd.serve_forever()
 
 

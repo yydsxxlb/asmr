@@ -145,7 +145,8 @@ def list_dir(path, empty_retries=2):
     content = []
     for attempt in range(empty_retries + 1):
         try:
-            content = fs_list(path).get("content") or []
+            # per_page=0 = everything; the default 200 silently truncated big dirs
+            content = fs_list(path, per_page=0).get("content") or []
         except Exception:                                 # noqa: BLE001
             content = None
         if content:                                       # got entries: done
@@ -273,10 +274,15 @@ def crawl(mounts, max_dirs=None, workers=8, force=False, seeds=None):
                 "ORDER BY (parent=?) DESC LIMIT 1", (key, parent)).fetchone()
             media = row[0] if row else ""
             cjson = json.dumps(cues, ensure_ascii=False) if cues else None
+            c.execute("DELETE FROM subs WHERE sub_path=?", (sp,))      # re-crawl:
+            c.execute("DELETE FROM subs_fts WHERE sub_path=?", (sp,))  # no dup rows
             c.execute("INSERT INTO subs(media_path,sub_path,text,cues) "
                       "VALUES(?,?,?,?)", (media, sp, txt, cjson))
             c.execute("INSERT INTO subs_fts(text,media_path,sub_path) "
                       "VALUES(?,?,?)", (txt, media, sp))
+    # rebuild the name index from nodes: a re-list re-inserts every row above
+    c.execute("DELETE FROM files_fts")
+    c.execute("INSERT INTO files_fts(name,path) SELECT name,path FROM nodes")
     c.commit()
 
     n_files = c.execute("SELECT COUNT(*) FROM nodes WHERE is_dir=0").fetchone()[0]
