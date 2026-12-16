@@ -26,5 +26,8 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
+      # deploy-pages intermittently fails with 'No artifacts named "github-pages"'
+      # when it runs the instant the upload finishes; give the artifact API a moment
+      - run: sleep 30
       - id: deployment
         uses: actions/deploy-pages@v5
